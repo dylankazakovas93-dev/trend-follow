@@ -3,7 +3,7 @@ Memory stays bounded to one row group; only aggregated bars are retained."""
 import numpy as np, pandas as pd, pyarrow.parquet as pq
 
 RAW = "/home/user/nq_raw/NQ_OHLCV_1S_2010_2026.parquet"
-START = pd.Timestamp("2014-01-01", tz="UTC").value
+START = pd.Timestamp("2010-01-01", tz="UTC").value
 f = pq.ParquetFile(RAW)
 md = f.metadata
 parts = []
@@ -54,5 +54,5 @@ bars = bars.sort_values("slot").set_index("slot")
 for c in ["open", "high", "low", "close"]:
     bars[c] = bars[c] / 1e9
 bars.index.name = "bar_start_utc"
-bars[["open", "high", "low", "close", "volume", "instrument_id", "session_date"]].to_parquet("out/bars_30m_long.parquet")
+bars[["open", "high", "low", "close", "volume", "instrument_id", "session_date"]].to_parquet("out/bars_30m_full.parquet")
 print("bars:", len(bars), bars.index[0], "->", bars.index[-1])
