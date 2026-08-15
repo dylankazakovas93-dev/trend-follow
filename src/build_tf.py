@@ -3,7 +3,7 @@ import sys, numpy as np, pandas as pd, pyarrow.parquet as pq
 
 RAW = "/home/user/nq_raw/NQ_OHLCV_1S_2010_2026.parquet"
 start, freq, out = sys.argv[1], sys.argv[2], sys.argv[3]
-START = pd.Timestamp(start, tz="UTC").value
+START = pd.Timestamp("2010-01-01", tz="UTC").value
 f = pq.ParquetFile(RAW); md = f.metadata
 parts = []
 for i in range(md.num_row_groups):
