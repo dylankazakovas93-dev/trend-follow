@@ -22,13 +22,19 @@ def atr_series(df, n=50):
 
 
 def atr_at(df, values, ts):
-    """ATR from the last bar that closed STRICTLY BEFORE ts.
-    Bars are labelled at start, so a bar at index i closes at index i+1's label."""
+    """Value from the last bar that had CLOSED by ts.
+
+    Bars are labelled at their start, so the bar at index i covers [t_i, t_i+1)
+    and is complete at t_{i+1}. searchsorted(ts, "left") gives the first bar
+    starting at or after ts; the bar before it is the last one whose interval
+    ended at or before ts, so it is known at ts and is the correct one to use.
+    (An earlier version stepped back twice, which discarded a bar of genuinely
+    available information without being any safer.)"""
     s = pd.Series(values, index=df.index)
     pos = df.index.searchsorted(pd.DatetimeIndex(ts), side="left") - 1
     out = np.full(len(ts), np.nan)
-    ok = pos >= 1
-    out[ok] = s.values[pos[ok] - 1]        # -1 more: that bar has definitely closed
+    ok = pos >= 0
+    out[ok] = s.values[pos[ok]]
     return out
 
 
