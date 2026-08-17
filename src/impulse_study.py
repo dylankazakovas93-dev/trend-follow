@@ -51,10 +51,18 @@ def event_paths(m1, iid, sess_last, ts_list, cap=1440):
     return out
 
 
-def measure(paths, entry_px, dirs, atr, sess_flat=True):
+def measure(paths, entry_px, dirs, atr, sess_flat=True, mfe_cap_min=None):
     """For every event: forward return at each horizon (minutes = bar offset
     on m1), MFE/MAE (+ time to each), and which side of each +/-thr*ATR pair
-    is reached first. Returns a DataFrame, one row per event."""
+    is reached first. Returns a DataFrame, one row per event.
+
+    mfe_cap_min bounds the MFE/MAE/race measurement window (in minutes).
+    Without a cap, the window defaults to the full remaining session, which
+    can be many hours away -- over that long a horizon price will almost
+    always make both a new high and a new low relative to entry regardless
+    of any real short-horizon edge, which mechanically forces MFE ~= MAE and
+    hides genuine near-term signal. Bound it to match the horizons you
+    actually care about."""
     rows = []
     for k, pth in enumerate(paths):
         row = {"idx": k}
@@ -63,6 +71,8 @@ def measure(paths, entry_px, dirs, atr, sess_flat=True):
         e, d, a = entry_px[k], dirs[k], atr[k]
         rmax, rmin, cc = pth["runmax"], pth["runmin"], pth["close"]
         limit = pth["sess"] if sess_flat else pth["k"] - 1
+        if mfe_cap_min is not None:
+            limit = min(limit, mfe_cap_min)
 
         for hmin in HOR_MIN:
             j = min(hmin, limit)
