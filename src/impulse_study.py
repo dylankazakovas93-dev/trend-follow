@@ -112,3 +112,41 @@ def measure(paths, entry_px, dirs, atr, sess_flat=True, mfe_cap_min=None):
             row[f"race_{thr}"] = res
         rows.append(row)
     return pd.DataFrame(rows)
+
+
+def measure_outcomes(paths, entry_px, atr, horizons=(15, 30, 60, 120)):
+    """Every-bar outcome labels for the Kalman-prediction study: absolute and
+    signed forward return at each horizon (bps + ATR-normalised), forward
+    high-low range, max absolute excursion, and upside/downside MFE. No
+    direction assumed -- these are raw price outcomes, not signal-relative."""
+    n = len(paths)
+    cols = {}
+    for hmin in horizons:
+        cols[f"absret_{hmin}m_bps"] = np.full(n, np.nan)
+        cols[f"absret_{hmin}m_atr"] = np.full(n, np.nan)
+        cols[f"sgnret_{hmin}m_atr"] = np.full(n, np.nan)
+        cols[f"range_{hmin}m_atr"] = np.full(n, np.nan)
+        cols[f"maxexc_{hmin}m_atr"] = np.full(n, np.nan)
+        cols[f"up_mfe_{hmin}m_atr"] = np.full(n, np.nan)
+        cols[f"dn_mfe_{hmin}m_atr"] = np.full(n, np.nan)
+
+    for k, pth in enumerate(paths):
+        if pth is None:
+            continue
+        e, a = entry_px[k], atr[k]
+        if not (a > 0):
+            continue
+        rmax, rmin, cc = pth["runmax"], pth["runmin"], pth["close"]
+        limit = pth["k"] - 1
+        for hmin in horizons:
+            j = min(hmin, limit)
+            close_j = cc[j]
+            cols[f"absret_{hmin}m_bps"][k] = 1e4 * abs(close_j - e) / e
+            cols[f"absret_{hmin}m_atr"][k] = abs(close_j - e) / a
+            cols[f"sgnret_{hmin}m_atr"][k] = (close_j - e) / a
+            hi = rmax[j]; lo = rmin[j]
+            cols[f"range_{hmin}m_atr"][k] = (hi - lo) / a
+            cols[f"maxexc_{hmin}m_atr"][k] = max(hi - e, e - lo) / a
+            cols[f"up_mfe_{hmin}m_atr"][k] = (hi - e) / a
+            cols[f"dn_mfe_{hmin}m_atr"][k] = (e - lo) / a
+    return pd.DataFrame(cols)
