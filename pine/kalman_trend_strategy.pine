@@ -75,37 +75,41 @@ if not ta.change(trend_up)
 
 
 // ＥＮＴＲＹ ＬＯＧＩＣ ――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――{
-// bars_in_trend + traded_this_trend fix the "fires again right after a win" bug:
-// is_green/is_red are LEVEL conditions (true for every bar the candle stays that
-// colour), so without this guard, a trade that exits mid-trend (TP or SL) while
-// the colour hasn't flipped yet immediately re-fires the same entry on the very
-// next bar. This caps it to ONE entry per trend run, taken only once the trend
-// has held for at least min_bars_in_trend bars.
-var int trend_start_bar   = bar_index
-var bool traded_this_trend = false
-if ta.change(trend_up)
-    trend_start_bar := bar_index
-    traded_this_trend := false
+// bars_in_color + traded_this_color fix the "fires again right after a win" bug
+// WITHOUT killing re-entries on later green/red streaks within the same broader
+// trend_up/trend_dn regime. Gating on trend_up (the slow/fast crossover) was
+// wrong: trend_up can stay in the same state for a long stretch while the candle
+// colour itself flips green -> gray -> green underneath it, and each of those is
+// a visually distinct, separately-tradeable run. So the streak boundary here is
+// is_green/is_red turning on, not trend_up changing.
+bool green_start = is_green and not is_green[1]
+bool red_start   = is_red and not is_red[1]
 
-int bars_in_trend = bar_index - trend_start_bar
-bool min_bars_ok = bars_in_trend >= min_bars_in_trend
+var int color_start_bar    = bar_index
+var bool traded_this_color = false
+if green_start or red_start
+    color_start_bar := bar_index
+    traded_this_color := false
 
-// -- Candle Color mode: one long per up-trend run (once it's green and has held
-//    for min_bars_in_trend bars), one short per down-trend run, symmetric.
-bool cc_long  = entry_mode == "Candle Color" and is_green and min_bars_ok and not traded_this_trend
-bool cc_short = entry_mode == "Candle Color" and is_red   and min_bars_ok and not traded_this_trend
+int bars_in_color = bar_index - color_start_bar
+bool min_bars_ok = bars_in_color >= min_bars_in_trend
+
+// -- Candle Color mode: one long per green streak (once it's held for
+//    min_bars_in_trend bars), one short per red streak, symmetric.
+bool cc_long  = entry_mode == "Candle Color" and is_green and min_bars_ok and not traded_this_color
+bool cc_short = entry_mode == "Candle Color" and is_red   and min_bars_ok and not traded_this_color
 
 // -- Box Tap mode: fresh touch of the box in the trend's own direction, then close
 //    beyond the box edge, then next 1-2 bars must close beyond the short (fast) line
 //    -- this mirrors the "box_tap + confirm" system tested in the Python backtest.
-//    Also gated to one trade per trend run and the same minimum-bars filter.
+//    Also gated to one trade per colour streak and the same minimum-bars filter.
 bool touched_lower = low <= lower_box.get_top() and high >= lower_box.get_bottom()
 bool fresh_lower_touch = touched_lower and not (low[1] <= lower_box.get_top()[1] and high[1] >= lower_box.get_bottom()[1])
-bool tap_long_bar = fresh_lower_touch and is_green and close > lower_box.get_top() and min_bars_ok and not traded_this_trend
+bool tap_long_bar = fresh_lower_touch and is_green and close > lower_box.get_top() and min_bars_ok and not traded_this_color
 
 bool touched_upper = high >= upper_box.get_bottom() and low <= upper_box.get_top()
 bool fresh_upper_touch = touched_upper and not (high[1] >= upper_box.get_bottom()[1] and low[1] <= upper_box.get_top()[1])
-bool tap_short_bar = fresh_upper_touch and is_red and close < upper_box.get_bottom() and min_bars_ok and not traded_this_trend
+bool tap_short_bar = fresh_upper_touch and is_red and close < upper_box.get_bottom() and min_bars_ok and not traded_this_color
 
 var int  tap_long_pending  = na
 var int  tap_short_pending = na
@@ -127,7 +131,7 @@ bool go_long  = cc_long or bt_long
 bool go_short = cc_short or bt_short
 
 if go_long or go_short
-    traded_this_trend := true
+    traded_this_color := true
 // }
 
 
