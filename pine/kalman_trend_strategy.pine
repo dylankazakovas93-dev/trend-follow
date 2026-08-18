@@ -12,6 +12,7 @@ int short_len = input.int(50, "Short Kalman Length")
 int long_len  = input.int(150, "Long Kalman Length")
 
 string entry_mode = input.string("Candle Color", "Entry Mode", options = ["Candle Color", "Box Tap"])
+int min_bars_in_trend = input.int(0, "Minimum Bars In Trend Before Entry", minval = 0)
 
 // stop = far/thick (slow) Kalman line, +/- a buffer away from it
 float stop_buffer_pts = input.float(0.0, "Stop Buffer (points, beyond the slow line)", minval = 0.0, step = 0.1)
@@ -74,20 +75,37 @@ if not ta.change(trend_up)
 
 
 // ＥＮＴＲＹ ＬＯＧＩＣ ――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――{
-// -- Candle Color mode: be long on every green candle, short on every red candle
-bool cc_long  = entry_mode == "Candle Color" and is_green
-bool cc_short = entry_mode == "Candle Color" and is_red
+// bars_in_trend + traded_this_trend fix the "fires again right after a win" bug:
+// is_green/is_red are LEVEL conditions (true for every bar the candle stays that
+// colour), so without this guard, a trade that exits mid-trend (TP or SL) while
+// the colour hasn't flipped yet immediately re-fires the same entry on the very
+// next bar. This caps it to ONE entry per trend run, taken only once the trend
+// has held for at least min_bars_in_trend bars.
+var int trend_start_bar   = bar_index
+var bool traded_this_trend = false
+if ta.change(trend_up)
+    trend_start_bar := bar_index
+    traded_this_trend := false
+
+int bars_in_trend = bar_index - trend_start_bar
+bool min_bars_ok = bars_in_trend >= min_bars_in_trend
+
+// -- Candle Color mode: one long per up-trend run (once it's green and has held
+//    for min_bars_in_trend bars), one short per down-trend run, symmetric.
+bool cc_long  = entry_mode == "Candle Color" and is_green and min_bars_ok and not traded_this_trend
+bool cc_short = entry_mode == "Candle Color" and is_red   and min_bars_ok and not traded_this_trend
 
 // -- Box Tap mode: fresh touch of the box in the trend's own direction, then close
 //    beyond the box edge, then next 1-2 bars must close beyond the short (fast) line
 //    -- this mirrors the "box_tap + confirm" system tested in the Python backtest.
+//    Also gated to one trade per trend run and the same minimum-bars filter.
 bool touched_lower = low <= lower_box.get_top() and high >= lower_box.get_bottom()
 bool fresh_lower_touch = touched_lower and not (low[1] <= lower_box.get_top()[1] and high[1] >= lower_box.get_bottom()[1])
-bool tap_long_bar = fresh_lower_touch and is_green and close > lower_box.get_top()
+bool tap_long_bar = fresh_lower_touch and is_green and close > lower_box.get_top() and min_bars_ok and not traded_this_trend
 
 bool touched_upper = high >= upper_box.get_bottom() and low <= upper_box.get_top()
 bool fresh_upper_touch = touched_upper and not (high[1] >= upper_box.get_bottom()[1] and low[1] <= upper_box.get_top()[1])
-bool tap_short_bar = fresh_upper_touch and is_red and close < upper_box.get_bottom()
+bool tap_short_bar = fresh_upper_touch and is_red and close < upper_box.get_bottom() and min_bars_ok and not traded_this_trend
 
 var int  tap_long_pending  = na
 var int  tap_short_pending = na
@@ -107,6 +125,9 @@ if bt_short
 
 bool go_long  = cc_long or bt_long
 bool go_short = cc_short or bt_short
+
+if go_long or go_short
+    traded_this_trend := true
 // }
 
 
