@@ -1,0 +1,156 @@
+// This work is licensed under Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International
+// https://creativecommons.org/licenses/by-nc-sa/4.0/
+// Strategy wrapper around © BigBeluga's Kalman Trend Levels indicator logic.
+
+//@version=5
+strategy("Kalman Trend Levels [Strategy]", overlay = true, max_labels_count = 500, max_boxes_count = 500,
+     default_qty_type = strategy.fixed, default_qty_value = 1,
+     process_orders_on_close = true, calc_on_every_tick = false)
+
+// ＩＮＰＵＴＳ ――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――{
+int short_len = input.int(50, "Short Kalman Length")
+int long_len  = input.int(150, "Long Kalman Length")
+
+string entry_mode = input.string("Candle Color", "Entry Mode", options = ["Candle Color", "Box Tap"])
+
+// stop = far/thick (slow) Kalman line, +/- a buffer away from it
+float stop_buffer_pts = input.float(0.0, "Stop Buffer (points, beyond the slow line)", minval = 0.0, step = 0.1)
+float rr              = input.float(1.5, "Take Profit RR (multiple of stop distance)", minval = 0.1, step = 0.1)
+
+bool use_session_flat = input.bool(true, "Flat at session close")
+string sess           = input.session("1700-1600", "Session (flat-by close time)")
+
+color upper_col = input.color(#13bd6e, "up", inline = "colors")
+color lower_col = input.color(#af0d4b, "dn", inline = "colors")
+// }
+
+
+// ＣＡＬＣＵＬＡＴＩＯＮＳ ――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――{
+float atr = ta.atr(200) * 0.5
+
+var box lower_box = box(na)
+var box upper_box = box(na)
+
+kalman_filter(src, length, R = 0.01, Q = 0.1) =>
+    var float estimate = na
+    var float error_est = 1.0
+    var float error_meas = R * (length)
+    var float kalman_gain = 0.0
+    var float prediction = na
+
+    if na(estimate)
+        estimate := src[1]
+
+    prediction := estimate
+    kalman_gain := error_est / (error_est + error_meas)
+    estimate := prediction + kalman_gain * (src - prediction)
+    error_est := (1 - kalman_gain) * error_est + Q / (length)
+
+    estimate
+
+float short_kalman = kalman_filter(close, short_len)
+float long_kalman  = kalman_filter(close, long_len)
+
+bool trend_up = short_kalman > long_kalman
+
+color trend_col  = trend_up ? upper_col : lower_col
+color trend_col1 = short_kalman > short_kalman[2] ? upper_col : lower_col
+
+bool is_green = trend_up and short_kalman > short_kalman[2]
+bool is_red   = (not trend_up) and short_kalman < short_kalman[2]
+color candle_col = is_green ? upper_col : is_red ? lower_col : color.gray
+
+// boxes -- created on every trend flip, exactly as the source indicator does
+if trend_up and not trend_up[1]
+    lower_box := box.new(bar_index, low + atr, bar_index, low, border_color = na, bgcolor = color.new(upper_col, 60))
+if not ta.change(trend_up)
+    lower_box.set_right(bar_index)
+
+if trend_up[1] and not trend_up
+    upper_box := box.new(bar_index, high, bar_index, high - atr, border_color = na, bgcolor = color.new(lower_col, 60))
+if not ta.change(trend_up)
+    upper_box.set_right(bar_index)
+// }
+
+
+// ＥＮＴＲＹ ＬＯＧＩＣ ――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――{
+// -- Candle Color mode: be long on every green candle, short on every red candle
+bool cc_long  = entry_mode == "Candle Color" and is_green
+bool cc_short = entry_mode == "Candle Color" and is_red
+
+// -- Box Tap mode: fresh touch of the box in the trend's own direction, then close
+//    beyond the box edge, then next 1-2 bars must close beyond the short (fast) line
+//    -- this mirrors the "box_tap + confirm" system tested in the Python backtest.
+bool touched_lower = low <= lower_box.get_top() and high >= lower_box.get_bottom()
+bool fresh_lower_touch = touched_lower and not (low[1] <= lower_box.get_top()[1] and high[1] >= lower_box.get_bottom()[1])
+bool tap_long_bar = fresh_lower_touch and is_green and close > lower_box.get_top()
+
+bool touched_upper = high >= upper_box.get_bottom() and low <= upper_box.get_top()
+bool fresh_upper_touch = touched_upper and not (high[1] >= upper_box.get_bottom()[1] and low[1] <= upper_box.get_top()[1])
+bool tap_short_bar = fresh_upper_touch and is_red and close < upper_box.get_bottom()
+
+var int  tap_long_pending  = na
+var int  tap_short_pending = na
+
+if tap_long_bar
+    tap_long_pending := bar_index
+if tap_short_bar
+    tap_short_pending := bar_index
+
+bool bt_long  = entry_mode == "Box Tap" and not na(tap_long_pending) and bar_index - tap_long_pending <= 2 and close > short_kalman
+bool bt_short = entry_mode == "Box Tap" and not na(tap_short_pending) and bar_index - tap_short_pending <= 2 and close < short_kalman
+
+if bt_long
+    tap_long_pending := na
+if bt_short
+    tap_short_pending := na
+
+bool go_long  = cc_long or bt_long
+bool go_short = cc_short or bt_short
+// }
+
+
+// ＳＴＯＰ ／ ＴＰ ――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――{
+// stop = far/thick (slow) Kalman line, with an optional buffer beyond it.
+// TP is a multiple (rr) of that stop distance, from the entry price.
+float long_stop  = long_kalman - stop_buffer_pts
+float short_stop = long_kalman + stop_buffer_pts
+
+var float entry_px   = na
+var float stop_px    = na
+var float tp_px       = na
+
+if go_long and strategy.position_size <= 0
+    entry_px := close
+    stop_px  := long_stop
+    tp_px    := close + rr * (close - long_stop)
+    strategy.entry("Long", strategy.long)
+
+if go_short and strategy.position_size >= 0
+    entry_px := close
+    stop_px  := short_stop
+    tp_px    := close - rr * (short_stop - close)
+    strategy.entry("Short", strategy.short)
+
+if strategy.position_size > 0
+    strategy.exit("Long Exit", "Long", stop = stop_px, limit = tp_px)
+if strategy.position_size < 0
+    strategy.exit("Short Exit", "Short", stop = stop_px, limit = tp_px)
+
+// flat by session close
+bool in_sess  = not na(time(timeframe.period, sess))
+bool sess_end = not in_sess and in_sess[1]
+if use_session_flat and sess_end
+    strategy.close_all("session flat")
+// }
+
+
+// ＰＬＯＴ ――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――{
+p1 = plot(short_kalman, "Short Kalman", color = trend_col1)
+p2 = plot(long_kalman, "Long Kalman", linewidth = 2, color = trend_col)
+fill(p1, p2, short_kalman, long_kalman, na, color.new(trend_col, 80))
+plotcandle(open, high, low, close, title = 'Kalman Candles', color = candle_col, wickcolor = candle_col, bordercolor = candle_col)
+
+plot(strategy.position_size != 0 ? stop_px : na, "Stop", color = color.red, style = plot.style_linebr)
+plot(strategy.position_size != 0 ? tp_px : na, "TP", color = color.green, style = plot.style_linebr)
+// }
